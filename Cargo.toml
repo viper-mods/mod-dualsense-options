@@ -1,7 +1,7 @@
 [package]
 name = "viper-dualsense-options"
-description = "DualSense Options: surgically disable or toggle the physical PS5 DualSense R2 Adaptive Trigger Speed Limiter while driving, L2 brake resistance, on-foot weapon triggers, and haptics/rumble via real-time USB & Bluetooth HID report interception."
-version = "0.2.3"
+description = "PlayStation Controller: DualSense adaptive trigger and rumble options (no R2 speed-limiter wall while driving) and PlayStation button prompts for GTA VI."
+version = "0.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -14,7 +14,6 @@ crate-type = ["cdylib"]
 
 [dependencies]
 viper = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
-viper-rt = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
 
 [profile.dev]
 panic = "abort"

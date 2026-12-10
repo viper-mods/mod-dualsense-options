@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.3.0
+
+- **PlayStation Controller (DualSense)**: DualSense Options and PlayStation Button Prompts are now
+  one mod with one menu. The menu has a page per part, *Adaptive Triggers & Rumble* and *Button
+  Prompts*, and each part has its own on/off switch.
+- Button prompts (from PlayStation Button Prompts v0.1.1): PlayStation icons in PS5 monochrome or
+  PS4 colour style. They are on by default; switch them off in *Button Prompts* to keep the Xbox
+  icons.
+- The icon hooks now sit on the game functions rather than on their call sites, so a keyboard and
+  mouse prompts mod still installs next to this one: its keycaps show while you use the keyboard,
+  PlayStation icons while you use the controller.
+- Settings move to the mod's config (`mods\viper-dualsense-options\settings.toml`). The first start
+  carries over the trigger settings DualSense Options saved and the prompt settings (on/off, style)
+  PlayStation Button Prompts saved.
+- Hotkeys: the menu keeps DualSense Options' menu key; PlayStation Button Prompts' own menu key is
+  gone (its page is in this menu). Its unbound actions are renamed `toggle` -> `toggle_ps_prompts`
+  and `cycle_style` -> `cycle_prompt_style`; a key you had bound to them needs binding again.
+  `toggle_speed_limiter` is unchanged.
+- "Reset to Defaults" is now "Reset Trigger Settings" and leaves the prompt settings alone.
+- If PlayStation Button Prompts is still installed, uninstall it: this mod does the same.
+
 ## v0.2.3
 
 - First commit of this repository (moved out of the VIper monorepo, where it was

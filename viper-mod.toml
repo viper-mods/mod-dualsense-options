@@ -1,7 +1,7 @@
 # What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
 id = "dualsense-options"
 dll = "viper_dualsense_options.dll"
-name = "DualSense Options"
-description = "Control Sony DualSense adaptive trigger behaviour in GTA VI while driving: removes the speed-limiter plateau wall from R2 while keeping pedal weight and engine vibrations, with switches for L2 brake resistance, on-foot weapon triggers and rumble."
+name = "PlayStation Controller (DualSense)"
+description = "Everything for playing GTA VI with a PS5 or PS4 controller. Adaptive triggers: removes the R2 speed-limiter wall while driving (keeps pedal weight and engine vibration), with switches for L2 brake resistance, on-foot weapon triggers and rumble. Button prompts: PlayStation icons instead of Xbox ones, in PS5 mono or PS4 colour style. Each part has its own on/off switch in the mod's menu."
 license = "GPL-3.0-or-later"
 abi = 2
