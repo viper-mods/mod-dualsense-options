@@ -1,0 +1,28 @@
+[package]
+name = "viper-dualsense-options"
+description = "DualSense Options: surgically disable or toggle the physical PS5 DualSense R2 Adaptive Trigger Speed Limiter while driving, L2 brake resistance, on-foot weapon triggers, and haptics/rumble via real-time USB & Bluetooth HID report interception."
+version = "0.2.3"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[lib]
+name = "viper_dualsense_options"
+crate-type = ["cdylib"]
+
+[dependencies]
+viper = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
+viper-rt = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = false
+strip = true

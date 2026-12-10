@@ -1,0 +1,7 @@
+# What the VIper marketplace needs to know about this mod. The version is the one in Cargo.toml.
+id = "dualsense-options"
+dll = "viper_dualsense_options.dll"
+name = "DualSense Options"
+description = "Control Sony DualSense adaptive trigger behaviour in GTA VI while driving: removes the speed-limiter plateau wall from R2 while keeping pedal weight and engine vibrations, with switches for L2 brake resistance, on-foot weapon triggers and rumble."
+license = "GPL-3.0-or-later"
+abi = 2
