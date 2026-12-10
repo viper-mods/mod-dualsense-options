@@ -1,7 +1,7 @@
 [package]
 name = "viper-dualsense-options"
 description = "PlayStation Controller: DualSense adaptive trigger and rumble options (no R2 speed-limiter wall while driving) and PlayStation button prompts for GTA VI."
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
@@ -13,7 +13,7 @@ name = "viper_dualsense_options"
 crate-type = ["cdylib"]
 
 [dependencies]
-viper = { git = "https://github.com/viper-community/viper", rev = "e6ac0ebb77d3ea28f64c2e4d4a342ee9b237bac7" }
+viper = { git = "https://github.com/viper-community/viper", rev = "9d713180032fe0e8c0526cc70cae094373c81bb5" }
 
 [profile.dev]
 panic = "abort"

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.3.1
+
+- Built on VIper framework 9d713180: menu text that is too long now shrinks, then ends in "…".
+- Shorter page title so it fits: "Triggers & Rumble".
+
 ## v0.3.0
 
 - **PlayStation Controller (DualSense)**: DualSense Options and PlayStation Button Prompts are now

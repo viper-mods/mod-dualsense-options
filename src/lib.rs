@@ -156,7 +156,7 @@ impl ControllerMenu {
                     Row::action("Reset Trigger Settings")
                         .description("Restore the trigger and rumble settings to their defaults."),
                 ];
-                Page::new(PAGE_TRIGGERS, "Adaptive Triggers & Rumble", rows)
+                Page::new(PAGE_TRIGGERS, "Triggers & Rumble", rows)
             }
             PAGE_PROMPTS => {
                 let note = if cfg.prompts_enabled && !prompts::is_installed() {
