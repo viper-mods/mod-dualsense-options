@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.3.8
+
+- **Fixed: double presses in mod menus.** With several mods installed, one tap of an arrow key,
+  Enter, the D-pad or A / Cross could count twice (moving two rows, or selecting and then closing
+  the menu). Built on VIper 08494111, which stops the controller copy that older mods needed from
+  being read a second time; one updated mod with a menu fixes it for every mod menu.
+
 ## v0.3.7
 
 - **Fix: the road feel on R2 is back.** Since v0.3.5 the throttle trigger sat at one constant
