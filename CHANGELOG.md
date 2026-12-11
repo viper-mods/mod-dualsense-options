@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.3.5
+
+- **Adaptive triggers stay on in street races and scripted drives.** In some scripted car
+  sequences, street races among them, the game itself sends "triggers off" for the whole sequence,
+  and the mod passed that through, so R2/L2 went dead until the race ended. Now, while you drive
+  (driver seat, game not paused) with *R2 Speed Limiter* on its default *Off (No Plateau, Keep
+  Feel)*, an "off" from the game is replaced by the pedal feel the game gave this car earlier in
+  the drive (or the game's own gentle pedal weight). L2 keeps its brake feel the same way unless
+  *L2 Brake Trigger Resistance* is off.
+- A speed-limiter wall the mod strips while driving now becomes that pedal feel instead of an
+  empty trigger, as *Keep Feel* promises.
+- Unchanged: on foot, in the pause menu, and with *Off (All R2 Driving Effects Off)* or *On
+  (Native Game Default)* the game's effects go through as before; races (and their catch-up) are
+  not touched.
+- The log says once per drive when the mod kept the feel; `diag.txt` counts it (`feel_kept`).
+
 ## v0.3.4
 
 - **Controller menus work alongside every other mod**: **L3 + R3** opens the newest mod's "VIper Mods" picker even when older mods are installed, and while any mod menu is open the game gets no controller or menu-key input at all (B no longer punches, D-pad up no longer opens the phone) until you let go of the buttons. Native DualSense under every runtime, LARP included (VIper 707533a1).
