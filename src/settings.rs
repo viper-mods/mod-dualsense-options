@@ -8,6 +8,7 @@
 //! enabled = true                           # adaptive triggers & rumble
 //! r2_speed_limiter_driving = "no_plateau"  # no_plateau | all_off | on
 //! l2_brake_resistance = true
+//! keep_feel_in_races = false               # opt-in: costs the R2 road feel
 //! weapon_triggers_on_foot = true
 //! haptics_mode = "full"                    # full | reduced | off
 //! [mod.prompts]
@@ -26,6 +27,7 @@ use crate::triggers::{HapticsMode, R2SpeedLimiterMode};
 const KEY_TRIGGERS_ENABLED: &str = "triggers.enabled";
 const KEY_R2_SPEED_LIMITER: &str = "triggers.r2_speed_limiter_driving";
 const KEY_L2_BRAKE_RESISTANCE: &str = "triggers.l2_brake_resistance";
+const KEY_KEEP_FEEL_IN_RACES: &str = "triggers.keep_feel_in_races";
 const KEY_WEAPON_TRIGGERS_ON_FOOT: &str = "triggers.weapon_triggers_on_foot";
 const KEY_HAPTICS_MODE: &str = "triggers.haptics_mode";
 const KEY_PROMPTS_ENABLED: &str = "prompts.enabled";
@@ -102,6 +104,10 @@ pub struct Settings {
     pub r2_speed_limiter_driving: R2SpeedLimiterMode,
     /// `true` (default): keeps the game's L2 brake resistance while driving.
     pub l2_brake_resistance: bool,
+    /// `false` (default): the game's trigger effects while driving pass as they are, its short
+    /// "Off"s included, which are part of the R2 road feel. `true`: a trigger the game keeps Off
+    /// for a while (street races, scripted drives) gets the gentle pedal.
+    pub keep_feel_in_races: bool,
     /// `true` (default): keeps the game's R2/L2 weapon trigger effects on foot.
     pub weapon_triggers_on_foot: bool,
     /// DualSense HID rumble motors and XInput vibration.
@@ -118,6 +124,7 @@ impl Default for Settings {
             triggers_enabled: true,
             r2_speed_limiter_driving: R2SpeedLimiterMode::NoPlateauKeepFeel,
             l2_brake_resistance: true,
+            keep_feel_in_races: false,
             weapon_triggers_on_foot: true,
             haptics_mode: HapticsMode::Full,
             prompts_enabled: true,
@@ -160,6 +167,7 @@ impl Settings {
             triggers_enabled: kv.get_bool(KEY_TRIGGERS_ENABLED).unwrap_or(d.triggers_enabled),
             r2_speed_limiter_driving: r2_mode(kv, KEY_R2_SPEED_LIMITER).unwrap_or(d.r2_speed_limiter_driving),
             l2_brake_resistance: kv.get_bool(KEY_L2_BRAKE_RESISTANCE).unwrap_or(d.l2_brake_resistance),
+            keep_feel_in_races: kv.get_bool(KEY_KEEP_FEEL_IN_RACES).unwrap_or(d.keep_feel_in_races),
             weapon_triggers_on_foot: kv.get_bool(KEY_WEAPON_TRIGGERS_ON_FOOT).unwrap_or(d.weapon_triggers_on_foot),
             haptics_mode: haptics(kv, KEY_HAPTICS_MODE).unwrap_or(d.haptics_mode),
             prompts_enabled: kv.get_bool(KEY_PROMPTS_ENABLED).unwrap_or(d.prompts_enabled),
@@ -172,6 +180,7 @@ impl Settings {
         kv.set_str(KEY_TRIGGERS_ENABLED, b(self.triggers_enabled));
         kv.set_str(KEY_R2_SPEED_LIMITER, self.r2_speed_limiter_driving.key_str());
         kv.set_str(KEY_L2_BRAKE_RESISTANCE, b(self.l2_brake_resistance));
+        kv.set_str(KEY_KEEP_FEEL_IN_RACES, b(self.keep_feel_in_races));
         kv.set_str(KEY_WEAPON_TRIGGERS_ON_FOOT, b(self.weapon_triggers_on_foot));
         kv.set_str(KEY_HAPTICS_MODE, self.haptics_mode.key_str());
         kv.set_str(KEY_PROMPTS_ENABLED, b(self.prompts_enabled));
@@ -190,6 +199,7 @@ impl Settings {
         let d = Self::default();
         self.r2_speed_limiter_driving = d.r2_speed_limiter_driving;
         self.l2_brake_resistance = d.l2_brake_resistance;
+        self.keep_feel_in_races = d.keep_feel_in_races;
         self.weapon_triggers_on_foot = d.weapon_triggers_on_foot;
         self.haptics_mode = d.haptics_mode;
     }
@@ -285,6 +295,7 @@ mod tests {
             triggers_enabled: false,
             r2_speed_limiter_driving: R2SpeedLimiterMode::AllDrivingOff,
             l2_brake_resistance: false,
+            keep_feel_in_races: true,
             weapon_triggers_on_foot: false,
             haptics_mode: HapticsMode::Reduced,
             prompts_enabled: false,
@@ -295,6 +306,7 @@ mod tests {
         let mut reset = custom;
         reset.reset_triggers();
         assert_eq!(reset.r2_speed_limiter_driving, R2SpeedLimiterMode::NoPlateauKeepFeel);
+        assert!(!reset.keep_feel_in_races);
         assert!(!reset.triggers_enabled && !reset.prompts_enabled);
     }
 

@@ -142,6 +142,8 @@ impl ControllerMenu {
                         .description(r2_desc),
                     Row::toggle("L2 Brake Trigger Resistance", cfg.l2_brake_resistance)
                         .description("Keep or disable physical L2 adaptive brake trigger resistance while driving."),
+                    Row::toggle("Keep Trigger Feel in Races", cfg.keep_feel_in_races)
+                        .description("Off (default): the game's road feel on R2 (pot holes, curbs) comes through untouched. On: when the game keeps the triggers off for 2 s while you drive (street races, scripted drives), they get a light pedal instead; this can flatten some road feel."),
                     Row::toggle("Weapon Adaptive Triggers (On Foot)", cfg.weapon_triggers_on_foot)
                         .description("Keep or disable physical R2/L2 adaptive trigger effects while on foot (weapons)."),
                     Row::action("Haptics / Rumble")
@@ -229,6 +231,10 @@ impl MenuHandler for ControllerMenu {
                     format!("L2 Brake Trigger Resistance: {}", on_off(on))
                 }),
                 3 => self.change(g, |c| {
+                    c.keep_feel_in_races = on;
+                    format!("Keep Trigger Feel in Races: {}", on_off(on))
+                }),
+                4 => self.change(g, |c| {
                     c.weapon_triggers_on_foot = on;
                     format!("Weapon Adaptive Triggers (On Foot): {}", on_off(on))
                 }),
@@ -239,7 +245,7 @@ impl MenuHandler for ControllerMenu {
                     c.r2_speed_limiter_driving = c.r2_speed_limiter_driving.next();
                     format!("R2 Speed Limiter (Driving): {}", c.r2_speed_limiter_driving.label())
                 }),
-                4 => {
+                5 => {
                     let msg = self.change(g, |c| {
                         c.haptics_mode = c.haptics_mode.next();
                         format!("Haptics / Rumble: {}", c.haptics_mode.label())
@@ -249,16 +255,16 @@ impl MenuHandler for ControllerMenu {
                     }
                     msg
                 }
-                5 | 6 => {
+                6 | 7 => {
                     let st = self.state.borrow();
                     triggers::write_diag_snapshot(g, &st.hooks, &st.cfg);
-                    if row == 5 {
+                    if row == 6 {
                         format!("HID Hook: {}", triggers::format_hid_hook_row(&st.hooks))
                     } else {
                         format!("Last R2 Driving: {}", triggers::format_last_r2_driving_row())
                     }
                 }
-                7 => self.change(g, |c| {
+                8 => self.change(g, |c| {
                     c.reset_triggers();
                     String::from("Trigger & rumble settings reset to defaults")
                 }),
@@ -373,11 +379,12 @@ fn register(m: &mut Mod) {
             s.borrow_mut().tick_task = Some(task_id);
 
             viper::log!(
-                "dualsense v{} ready (triggers={}, r2_limiter={}, l2_brake={}, weapon_triggers={}, haptics={}; prompts={} {}, icons {})",
+                "dualsense v{} ready (triggers={}, r2_limiter={}, l2_brake={}, race_feel={}, weapon_triggers={}, haptics={}; prompts={} {}, icons {})",
                 MOD_VERSION,
                 on_off(cfg.triggers_enabled),
                 cfg.r2_speed_limiter_driving.label(),
                 cfg.l2_brake_resistance,
+                cfg.keep_feel_in_races,
                 cfg.weapon_triggers_on_foot,
                 cfg.haptics_mode.label(),
                 on_off(cfg.prompts_enabled),

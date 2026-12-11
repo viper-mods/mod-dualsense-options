@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.3.7
+
+- **Fix: the road feel on R2 is back.** Since v0.3.5 the throttle trigger sat at one constant
+  resistance while driving: you no longer felt pot holes, curbs and the road surface. The game
+  makes that feel partly by switching the trigger off for moments, and v0.3.5 replaced every
+  such "off" with a fixed pedal. Now every trigger effect the game sends while you drive reaches
+  the controller as it is again, as in v0.3.4; only the speed-limiter wall is still removed.
+- The v0.3.5 race fix is now an option, **Keep Trigger Feel in Races** (Triggers & Rumble page,
+  off by default). On, it only steps in when the game has kept a trigger off for 2 seconds while
+  you drive (street races, scripted drives), and then gives it a light pedal; the game's short
+  "offs" (the road feel) still pass. It can still flatten some road feel, so leave it off unless
+  your triggers go dead in races.
+- A speed-limiter wall the mod strips becomes "off" again, as in v0.3.4, not a fixed pedal.
+
 ## v0.3.6
 
 - **New controller chord: View + D-pad down** (hold it, 600 ms) opens the mod menus, instead of L3 + R3, which also is the game's focus mode. Change it with `pad_menu_chord` under `[viper]` in this mod's settings (for example `"L3+R3"` for the old one), and `pad_menu_hold_ms` for the hold time. Every mod uses the same chord. Arrow keys and controller buttons count once in menus. New: `game_language` under `[viper]` runs the game in any of its 13 languages, Japanese included (VIper 3b3fe10f).

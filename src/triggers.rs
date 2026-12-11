@@ -10,8 +10,10 @@
 //!   and road vibration (`0x06`/`0x26`) and smooth curves; `Off (All R2 Driving Effects Off)` sets
 //!   R2 to `0x05` while driving; `On (Native Game Default)` passes everything through.
 //! - **L2 Brake Trigger Resistance** while driving, on or off.
-//! - **Driving feel kept**: while the player drives (game not paused) in the default mode, a trigger
-//!   "Off" from the game (scripted drives, street races) is replaced by this drive's pedal effect.
+//! - **Keep Trigger Feel in Races** (opt-in, off by default): while the player drives (game not
+//!   paused), a trigger "Off" the game has held for `KEEP_FEEL_AFTER_OFF_MS` (scripted drives,
+//!   street races) becomes the gentle pedal. Off by default because the game's road feel on R2
+//!   is made of short "Off"s too, and that feel comes first.
 //! - **Weapon Adaptive Triggers (On Foot)**, on or off.
 //! - **Haptics / Rumble**: full, reduced (50 %) or off, in the HID reports and through XInput.
 //! - Diagnostics: the hook state and the last R2 effect in the menu, each distinct R2 effect in
@@ -228,61 +230,18 @@ impl HapticsMode {
 // ---------------------------------------------------------------------------
 
 static IS_DRIVING: AtomicBool = AtomicBool::new(false);
-/// Driving and the game not paused: the hooks keep the driving feel (`DrivingFeel`).
+/// Driving and the game not paused (the tick's `DriveTracker`).
 static FEEL_ACTIVE: AtomicBool = AtomicBool::new(false);
-static FEEL_R2: EffectSlot = EffectSlot::new();
-static FEEL_L2: EffectSlot = EffectSlot::new();
+/// The opt-in "Keep Trigger Feel in Races" setting (off by default: it costs the road feel).
+static CFG_KEEP_FEEL_IN_RACES: AtomicBool = AtomicBool::new(false);
+/// The game timer (ms) as of the last tick, for the hooks' "Off held" clock.
+static NOW_MS: AtomicU32 = AtomicU32::new(0);
+/// When the game switched R2 / L2 to `Off` (`NOW_MS`, at least 1), 0 while its last effect is not Off.
+static R2_OFF_SINCE: AtomicU32 = AtomicU32::new(0);
+static L2_OFF_SINCE: AtomicU32 = AtomicU32::new(0);
 /// Reports where an `Off` from the game was replaced by the driving feel.
 static FEEL_RESTORED_PKTS: AtomicU64 = AtomicU64::new(0);
 
-/// One 11-byte trigger effect shared between the game's I/O threads, behind a sequence count
-/// (odd while written; a writer that finds it odd skips, a reader that sees it change retries).
-struct EffectSlot {
-    seq: AtomicU32,
-    lo: AtomicU64,
-    hi: AtomicU32,
-}
-
-impl EffectSlot {
-    const fn new() -> Self {
-        Self { seq: AtomicU32::new(0), lo: AtomicU64::new(0), hi: AtomicU32::new(0) }
-    }
-
-    fn load(&self) -> [u8; TRIGGER_EFFECT_LEN] {
-        for _ in 0..4 {
-            let s1 = self.seq.load(Ordering::Acquire);
-            if s1 & 1 != 0 {
-                continue;
-            }
-            let lo = self.lo.load(Ordering::Acquire).to_le_bytes();
-            let hi = self.hi.load(Ordering::Acquire).to_le_bytes();
-            if self.seq.load(Ordering::Acquire) == s1 {
-                let mut e = [0u8; TRIGGER_EFFECT_LEN];
-                e[..8].copy_from_slice(&lo);
-                e[8..].copy_from_slice(&hi[..3]);
-                return e;
-            }
-        }
-        [0; TRIGGER_EFFECT_LEN]
-    }
-
-    fn store(&self, e: [u8; TRIGGER_EFFECT_LEN]) {
-        let s = self.seq.load(Ordering::Relaxed);
-        if s & 1 != 0
-            || self
-                .seq
-                .compare_exchange(s, s.wrapping_add(1), Ordering::Acquire, Ordering::Relaxed)
-                .is_err()
-        {
-            return;
-        }
-        let mut lo = [0u8; 8];
-        lo.copy_from_slice(&e[..8]);
-        self.lo.store(u64::from_le_bytes(lo), Ordering::Release);
-        self.hi.store(u32::from_le_bytes([e[8], e[9], e[10], 0]), Ordering::Release);
-        self.seq.store(s.wrapping_add(2), Ordering::Release);
-    }
-}
 /// The feature's own switch: off, the hooks pass every report through unchanged.
 static TRIGGERS_ACTIVE: AtomicBool = AtomicBool::new(true);
 static CFG_R2_LIMITER_MODE: AtomicU8 = AtomicU8::new(R2SpeedLimiterMode::NoPlateauKeepFeel as u8);
@@ -444,72 +403,57 @@ pub struct HidPolicy {
     pub driving_feel: DrivingFeel,
 }
 
-/// The driving feel the hooks hold on to while the player drives (in the driver seat, game not
-/// paused). Some scripted drives, street races among them, have the game send `Off` for both
-/// triggers for the whole sequence (bobinson, 2026-12-11: "during the whole race the adaptive
-/// triggers were off"); while `active`, an `Off` on R2/L2 is replaced by the last pedal effect the
-/// game sent in this vehicle (`r2`/`l2`, mode 0 = none yet), else the game's own gentle `0x21`
-/// pedal weight.
+/// The opt-in race feel (*Keep Trigger Feel in Races*, off by default). Some scripted drives,
+/// street races among them, have the game send `Off` for both triggers for the whole sequence
+/// (bobinson, 2026-12-11). But the game's road feel on R2 (pot holes, curbs, surface) is itself
+/// made of `Off` and pedal effects coming and going, so replacing every `Off` while driving (as
+/// v0.3.5 did) left R2 at one constant resistance (bobinson, 2026-12-11: "now it's always just full
+/// resistance"). So this is off by default, and even when on it only replaces an `Off` the game has
+/// held on that trigger for `KEEP_FEEL_AFTER_OFF_MS` without a break: short `Off`s, the road feel,
+/// pass through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrivingFeel {
+    /// Setting on, in the driver seat, game not paused.
     pub active: bool,
-    pub r2: [u8; TRIGGER_EFFECT_LEN],
-    pub l2: [u8; TRIGGER_EFFECT_LEN],
+    /// The game has kept R2 / L2 `Off` for at least `KEEP_FEEL_AFTER_OFF_MS`.
+    pub r2_off_held: bool,
+    pub l2_off_held: bool,
 }
 
 impl DrivingFeel {
     pub const NONE: Self = Self {
         active: false,
-        r2: [0; TRIGGER_EFFECT_LEN],
-        l2: [0; TRIGGER_EFFECT_LEN],
+        r2_off_held: false,
+        l2_off_held: false,
     };
 }
+
+/// How long the game must keep a trigger `Off` while driving before the race feel replaces it.
+pub const KEEP_FEEL_AFTER_OFF_MS: u32 = 2000;
 
 /// The game's own gentle driving pedal: `0x21` with all ten zones at force 1.
 pub const DEFAULT_PEDAL_EFFECT: [u8; TRIGGER_EFFECT_LEN] =
     [TRIGGER_MODE_FEEDBACK, 0xFF, 0x03, 0, 0, 0, 0, 0, 0, 0, 0];
-
-/// Pedal-weight effects worth keeping while driving (not vibrations, which are momentary).
-#[inline]
-pub const fn is_pedal_effect(mode: u8) -> bool {
-    matches!(mode, TRIGGER_MODE_CONTINUOUS | TRIGGER_MODE_FEEDBACK | TRIGGER_MODE_SLOPE_FEEDBACK)
-}
 
 #[inline]
 pub const fn is_off_effect(mode: u8) -> bool {
     mode == 0x00 || mode == TRIGGER_MODE_OFF
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FeelStep {
-    Untouched,
-    Restored,
-    Remember([u8; TRIGGER_EFFECT_LEN]),
+/// What the game itself sets on a trigger in this report: `Some(true)` = Off, `Some(false)` = an
+/// effect, `None` = the report leaves the trigger alone.
+#[inline]
+fn game_trigger_off(payload: &[u8], effect_offset: usize, enable_flag: u8) -> Option<bool> {
+    if (payload[PAYLOAD_VALID_FLAG0] & enable_flag) == 0 {
+        return None;
+    }
+    Some(is_off_effect(payload[effect_offset]))
 }
 
-/// While driving: an `Off` effect on this trigger becomes `remembered` (or the default pedal); a
-/// pedal effect is handed back to be remembered. Reports that don't set this trigger are left alone.
-fn keep_driving_feel(
-    payload: &mut [u8],
-    effect_offset: usize,
-    enable_flag: u8,
-    remembered: [u8; TRIGGER_EFFECT_LEN],
-) -> FeelStep {
-    if (payload[PAYLOAD_VALID_FLAG0] & enable_flag) == 0 {
-        return FeelStep::Untouched;
-    }
-    let effect = &mut payload[effect_offset..effect_offset + TRIGGER_EFFECT_LEN];
-    if is_off_effect(effect[0]) {
-        let with = if is_pedal_effect(remembered[0]) { remembered } else { DEFAULT_PEDAL_EFFECT };
-        effect.copy_from_slice(&with);
-        return FeelStep::Restored;
-    }
-    if is_pedal_effect(effect[0]) {
-        let mut e = [0u8; TRIGGER_EFFECT_LEN];
-        e.copy_from_slice(effect);
-        return FeelStep::Remember(e);
-    }
-    FeelStep::Untouched
+/// `Off` held long enough at `now` (both game-timer ms; `since` = 0 while not Off).
+#[inline]
+pub const fn off_held(since: u32, now: u32) -> bool {
+    since != 0 && (now.wrapping_sub(since) as i32) >= KEEP_FEEL_AFTER_OFF_MS as i32
 }
 
 impl HidPolicy {
@@ -531,6 +475,7 @@ pub fn publish_settings_atomics(s: &Settings) {
     CFG_L2_BRAKE.store(s.l2_brake_resistance, Ordering::Relaxed);
     CFG_WEAPON_TRIGGERS.store(s.weapon_triggers_on_foot, Ordering::Relaxed);
     CFG_HAPTICS_MODE.store(s.haptics_mode as u8, Ordering::Relaxed);
+    CFG_KEEP_FEEL_IN_RACES.store(s.keep_feel_in_races, Ordering::Relaxed);
 }
 
 #[cfg_attr(not(all(target_os = "windows", target_arch = "x86_64")), allow(dead_code))]
@@ -547,8 +492,15 @@ fn snapshot_policy() -> HidPolicy {
         l2_brake_resistance: CFG_L2_BRAKE.load(Ordering::Relaxed),
         weapon_triggers_on_foot: CFG_WEAPON_TRIGGERS.load(Ordering::Relaxed),
         haptics_mode: HapticsMode::from_u8(CFG_HAPTICS_MODE.load(Ordering::Relaxed)),
-        driving_feel: if FEEL_ACTIVE.load(Ordering::Relaxed) {
-            DrivingFeel { active: true, r2: FEEL_R2.load(), l2: FEEL_L2.load() }
+        driving_feel: if CFG_KEEP_FEEL_IN_RACES.load(Ordering::Relaxed)
+            && FEEL_ACTIVE.load(Ordering::Relaxed)
+        {
+            let now = NOW_MS.load(Ordering::Relaxed);
+            DrivingFeel {
+                active: true,
+                r2_off_held: off_held(R2_OFF_SINCE.load(Ordering::Relaxed), now),
+                l2_off_held: off_held(L2_OFF_SINCE.load(Ordering::Relaxed), now),
+            }
         } else {
             DrivingFeel::NONE
         },
@@ -905,11 +857,11 @@ fn filter_r2_plateau_only(payload: &mut [u8]) -> bool {
 pub struct PolicyOutcome {
     pub modified: bool,
     pub plateau_filtered: bool,
-    /// An `Off` from the game was replaced by the driving feel.
+    /// A held `Off` from the game was replaced by the gentle pedal (*Keep Trigger Feel in Races*).
     pub feel_restored: bool,
-    /// Pedal effects (after filtering) to remember as this drive's feel.
-    pub remember_r2: Option<[u8; TRIGGER_EFFECT_LEN]>,
-    pub remember_l2: Option<[u8; TRIGGER_EFFECT_LEN]>,
+    /// What the game itself set on R2 / L2 in this report (before any rewrite): `Some(true)` = Off.
+    pub r2_game_off: Option<bool>,
+    pub l2_game_off: Option<bool>,
 }
 
 /// Applies the surgical DualSense policy to a mutable copy of a DualSense HID report and
@@ -940,10 +892,12 @@ pub fn apply_dualsense_policy_detailed(
     let mut modified = false;
     let mut plateau_filtered = false;
     let mut feel_restored = false;
-    let mut remember_r2 = None;
-    let mut remember_l2 = None;
+    let r2_game_off;
+    let l2_game_off;
     {
         let payload = &mut report[payload_off..payload_off + 47];
+        r2_game_off = game_trigger_off(payload, PAYLOAD_R2_EFFECT, FLAG0_RIGHT_TRIGGER_ENABLE);
+        l2_game_off = game_trigger_off(payload, PAYLOAD_L2_EFFECT, FLAG0_LEFT_TRIGGER_ENABLE);
 
         // 1. Adaptive trigger policy (surgical by driving vs on-foot state).
         if policy.is_driving {
@@ -953,20 +907,16 @@ pub fn apply_dualsense_policy_detailed(
                         modified = true;
                         plateau_filtered = true;
                     }
-                    if policy.driving_feel.active {
-                        match keep_driving_feel(
-                            payload,
-                            PAYLOAD_R2_EFFECT,
-                            FLAG0_RIGHT_TRIGGER_ENABLE,
-                            policy.driving_feel.r2,
-                        ) {
-                            FeelStep::Restored => {
-                                modified = true;
-                                feel_restored = true;
-                            }
-                            FeelStep::Remember(e) => remember_r2 = Some(e),
-                            FeelStep::Untouched => {}
-                        }
+                    // Only the game's own long-held Off (races); never a stripped wall, never a
+                    // short Off of the road feel.
+                    if policy.driving_feel.active
+                        && policy.driving_feel.r2_off_held
+                        && r2_game_off == Some(true)
+                    {
+                        payload[PAYLOAD_R2_EFFECT..PAYLOAD_R2_EFFECT + TRIGGER_EFFECT_LEN]
+                            .copy_from_slice(&DEFAULT_PEDAL_EFFECT);
+                        modified = true;
+                        feel_restored = true;
                     }
                 }
                 R2SpeedLimiterMode::AllDrivingOff => {
@@ -981,20 +931,13 @@ pub fn apply_dualsense_policy_detailed(
                 modified |= set_trigger_off(payload, PAYLOAD_L2_EFFECT, FLAG0_LEFT_TRIGGER_ENABLE);
             } else if policy.driving_feel.active
                 && policy.r2_speed_limiter_driving == R2SpeedLimiterMode::NoPlateauKeepFeel
+                && policy.driving_feel.l2_off_held
+                && l2_game_off == Some(true)
             {
-                match keep_driving_feel(
-                    payload,
-                    PAYLOAD_L2_EFFECT,
-                    FLAG0_LEFT_TRIGGER_ENABLE,
-                    policy.driving_feel.l2,
-                ) {
-                    FeelStep::Restored => {
-                        modified = true;
-                        feel_restored = true;
-                    }
-                    FeelStep::Remember(e) => remember_l2 = Some(e),
-                    FeelStep::Untouched => {}
-                }
+                payload[PAYLOAD_L2_EFFECT..PAYLOAD_L2_EFFECT + TRIGGER_EFFECT_LEN]
+                    .copy_from_slice(&DEFAULT_PEDAL_EFFECT);
+                modified = true;
+                feel_restored = true;
             }
         } else if !policy.weapon_triggers_on_foot {
             modified |= set_trigger_off(payload, PAYLOAD_R2_EFFECT, FLAG0_RIGHT_TRIGGER_ENABLE);
@@ -1028,8 +971,8 @@ pub fn apply_dualsense_policy_detailed(
         modified,
         plateau_filtered,
         feel_restored,
-        remember_r2,
-        remember_l2,
+        r2_game_off,
+        l2_game_off,
     }
 }
 
@@ -1463,18 +1406,16 @@ mod hid_hook {
         if outcome.feel_restored {
             FEEL_RESTORED_PKTS.fetch_add(1, Ordering::Relaxed);
         }
-        // Only while the tick still says "driving", so a report in flight as the player leaves
-        // can't leave a stale feel behind for the next vehicle.
-        if FEEL_ACTIVE.load(Ordering::Relaxed) {
-            if let Some(e) = outcome.remember_r2 {
-                if FEEL_R2.load() != e {
-                    FEEL_R2.store(e);
+        // The "Off held" clock for *Keep Trigger Feel in Races*: starts when the game switches a
+        // trigger to Off, stops at the game's next effect on it.
+        let now = NOW_MS.load(Ordering::Relaxed).max(1);
+        for (game_off, since) in [(outcome.r2_game_off, &R2_OFF_SINCE), (outcome.l2_game_off, &L2_OFF_SINCE)] {
+            match game_off {
+                Some(true) => {
+                    let _ = since.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
                 }
-            }
-            if let Some(e) = outcome.remember_l2 {
-                if FEEL_L2.load() != e {
-                    FEEL_L2.store(e);
-                }
+                Some(false) => since.store(0, Ordering::Relaxed),
+                None => {}
             }
         }
     }
@@ -2253,10 +2194,17 @@ pub fn tick(g: &Game<'_>, st: &mut HookState, cfg: &Settings) {
         },
         Err(_) => 0,
     };
-    let step = st.drive.step(driven, viper::commands::game_timer(g));
+    let timer = viper::commands::game_timer(g);
+    NOW_MS.store(timer, Ordering::Relaxed);
+    let step = st.drive.step(driven, timer);
     if step.new_drive {
-        FEEL_R2.store([0; TRIGGER_EFFECT_LEN]);
-        FEEL_L2.store([0; TRIGGER_EFFECT_LEN]);
+        // A trigger the game already holds Off counts from the start of this drive.
+        let now = timer.max(1);
+        for since in [&R2_OFF_SINCE, &L2_OFF_SINCE] {
+            if since.load(Ordering::Relaxed) != 0 {
+                since.store(now, Ordering::Relaxed);
+            }
+        }
         st.feel_restored_at_start = FEEL_RESTORED_PKTS.load(Ordering::Relaxed);
         st.feel_logged = false;
     }
@@ -2268,11 +2216,9 @@ pub fn tick(g: &Game<'_>, st: &mut HookState, cfg: &Settings) {
     {
         st.feel_logged = true;
         st.diag_dirty = true;
-        let (r2, l2) = (FEEL_R2.load(), FEEL_L2.load());
         viper::log!(
-            "dualsense: the game turned the triggers off while driving (scripted drive or race); keeping the driving feel (R2 {}, L2 {})",
-            if is_pedal_effect(r2[0]) { trigger_mode_name(r2[0]) } else { "default pedal" },
-            if is_pedal_effect(l2[0]) { trigger_mode_name(l2[0]) } else { "default pedal" },
+            "dualsense: the game kept the triggers off for {} s while driving (scripted drive or race); Keep Trigger Feel in Races gives them the gentle pedal",
+            KEEP_FEEL_AFTER_OFF_MS / 1000,
         );
     }
 }
@@ -2931,7 +2877,7 @@ mod tests {
         );
     }
 
-    // --- Driving feel during scripted drives / street races (bobinson, 2026-12-11) ---
+    // --- Road feel first; race feel opt-in (bobinson, 2026-12-11) ---
 
     fn race_policy(feel: DrivingFeel) -> HidPolicy {
         HidPolicy {
@@ -2944,11 +2890,10 @@ mod tests {
         }
     }
 
-    const ACTIVE: DrivingFeel = DrivingFeel {
-        active: true,
-        r2: [0; TRIGGER_EFFECT_LEN],
-        l2: [0; TRIGGER_EFFECT_LEN],
-    };
+    /// Setting on, driving, but the game's Off is fresh (the road feel's short Offs).
+    const ON_FRESH: DrivingFeel = DrivingFeel { active: true, r2_off_held: false, l2_off_held: false };
+    /// Setting on, driving, the game has held both triggers Off (a race).
+    const ON_HELD: DrivingFeel = DrivingFeel { active: true, r2_off_held: true, l2_off_held: true };
 
     /// What the game sends for the whole race: both triggers `0x05` Off (as in the tester's log).
     fn usb_both_off() -> [u8; DS_USB_REPORT_LEN] {
@@ -2957,38 +2902,62 @@ mod tests {
         r
     }
 
+    /// The v0.3.5 regression: with the default settings, every game effect while driving, Off
+    /// included, reaches the controller untouched, so the road feel (Off and pedal effects of
+    /// several strengths coming and going) is the game's own.
     #[test]
-    fn race_off_is_replaced_by_default_pedal_while_driving() {
+    fn road_feel_passes_through_untouched_by_default() {
+        let road = [
+            (TRIGGER_MODE_FEEDBACK, GENTLE_FEEDBACK_0X21_PARAMS),
+            (TRIGGER_MODE_OFF, [0; 10]),
+            (TRIGGER_MODE_FEEDBACK, [0xFF, 0x03, 0x49, 0x92, 0x24, 0x09, 0, 0, 0, 0]),
+            (TRIGGER_MODE_OFF, [0; 10]),
+            (TRIGGER_MODE_FEEDBACK, [0xFF, 0x03, 0x92, 0x24, 0x49, 0x12, 0, 0, 0, 0]),
+            (0x00, [0; 10]),
+            (TRIGGER_MODE_VIBRATION, [0xFF, 0x03, 1, 2, 3, 4, 0, 0, 0x20, 0]),
+        ];
+        for feel in [DrivingFeel::NONE, ON_FRESH] {
+            for (mode, params) in road {
+                let mut r = usb_report_with_r2(mode, params);
+                let before = r;
+                let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(feel));
+                assert!(!out.modified && !out.feel_restored, "mode {mode:#x} {feel:?}");
+                assert_eq!(r, before);
+                assert_eq!(out.r2_game_off, Some(is_off_effect(mode)));
+            }
+        }
+    }
+
+    #[test]
+    fn held_off_becomes_the_gentle_pedal_only_when_opted_in() {
         let mut r = usb_both_off();
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
+        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ON_HELD));
         assert!(out.modified && out.feel_restored);
         assert_eq!(&r[11..22], &DEFAULT_PEDAL_EFFECT);
         assert_eq!(&r[22..33], &DEFAULT_PEDAL_EFFECT);
+        // The game's own state is still reported as Off, so the clock keeps running.
+        assert_eq!(out.r2_game_off, Some(true));
+        assert_eq!(out.l2_game_off, Some(true));
         // Mode 0x00 (unset effect) counts as Off too.
         let mut r = usb_report_with_r2(0x00, [0; 10]);
-        apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
+        apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ON_HELD));
         assert_eq!(&r[11..22], &DEFAULT_PEDAL_EFFECT);
+        // Held but the game now sends an effect: it passes untouched.
+        let mut r = usb_report_with_r2(TRIGGER_MODE_FEEDBACK, [0xFF, 0x03, 0x92, 0x24, 0x49, 0x12, 0, 0, 0, 0]);
+        let before = r;
+        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ON_HELD));
+        assert!(!out.feel_restored);
+        assert_eq!(&r[11..22], &before[11..22]);
+        assert_eq!(out.r2_game_off, Some(false));
     }
 
     #[test]
-    fn race_off_is_replaced_by_the_remembered_feel_of_this_drive() {
-        let r2 = [TRIGGER_MODE_FEEDBACK, 0xFF, 0x03, 0x49, 0x92, 0x24, 0x09, 0, 0, 0, 0];
-        let l2 = [TRIGGER_MODE_CONTINUOUS, 0x00, 0x30, 0, 0, 0, 0, 0, 0, 0, 0];
-        let feel = DrivingFeel { active: true, r2, l2 };
-        let mut r = usb_both_off();
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(feel));
-        assert!(out.feel_restored);
-        assert_eq!(&r[11..22], &r2);
-        assert_eq!(&r[22..33], &l2);
-    }
-
-    #[test]
-    fn race_off_on_bluetooth_gets_a_valid_crc() {
+    fn held_off_on_bluetooth_gets_a_valid_crc() {
         let mut r = bt_report_with_r2(TRIGGER_MODE_OFF, [0; 10]);
         r[23..34].copy_from_slice(&[TRIGGER_MODE_OFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let crc = dualsense_bt_crc32(&r[..DS_BT_CRC_OFFSET]);
         r[DS_BT_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Bluetooth, race_policy(ACTIVE));
+        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Bluetooth, race_policy(ON_HELD));
         assert!(out.feel_restored);
         assert_eq!(&r[12..23], &DEFAULT_PEDAL_EFFECT);
         assert_eq!(&r[23..34], &DEFAULT_PEDAL_EFFECT);
@@ -2996,54 +2965,38 @@ mod tests {
     }
 
     #[test]
-    fn game_pedal_effects_pass_through_and_are_remembered() {
-        // The game's normal driving pedal from the tester's log: 0x21 [FF 03 00 ...].
-        let mut r = usb_report_with_r2(TRIGGER_MODE_FEEDBACK, GENTLE_FEEDBACK_0X21_PARAMS);
-        let before = r;
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
-        assert!(!out.modified && !out.feel_restored);
-        assert_eq!(r, before);
-        assert_eq!(out.remember_r2, Some(DEFAULT_PEDAL_EFFECT));
-        assert_eq!(out.remember_l2.map(|e| e[0]), Some(TRIGGER_MODE_CONTINUOUS));
-        // Vibrations are passed through but not remembered as the pedal feel.
-        let mut r = usb_report_with_r2(TRIGGER_MODE_VIBRATION, [0xFF, 0x03, 1, 2, 3, 4, 0, 0, 0x20, 0]);
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
-        assert_eq!(r[11], TRIGGER_MODE_VIBRATION);
-        assert_eq!(out.remember_r2, None);
+    fn stripped_plateau_wall_is_off_as_before_even_when_held() {
+        // A wall is an effect from the game, not its Off: stripped to Off as in v0.3.4, never
+        // turned into the pedal.
+        for feel in [DrivingFeel::NONE, ON_HELD] {
+            let mut r = usb_report_with_r2(TRIGGER_MODE_SECTION, [0x40, 0x80, 0xFF, 0, 0, 0, 0, 0, 0, 0]);
+            let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(feel));
+            assert!(out.plateau_filtered && !out.feel_restored);
+            assert_eq!(r[11], TRIGGER_MODE_OFF);
+            assert_eq!(out.r2_game_off, Some(false));
+        }
     }
 
     #[test]
-    fn stripped_plateau_wall_keeps_the_feel_instead_of_off_while_driving() {
-        let mut r = usb_report_with_r2(TRIGGER_MODE_SECTION, [0x40, 0x80, 0xFF, 0, 0, 0, 0, 0, 0, 0]);
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
-        assert!(out.plateau_filtered && out.feel_restored);
-        assert_eq!(&r[11..22], &DEFAULT_PEDAL_EFFECT);
-    }
-
-    #[test]
-    fn off_passes_when_not_driving_paused_or_other_modes() {
-        // Paused / on foot / feel not active: the game's Off goes through.
-        let mut r = usb_both_off();
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(DrivingFeel::NONE));
-        assert!(!out.modified);
-        assert_eq!(r[11], TRIGGER_MODE_OFF);
-        let mut on_foot = race_policy(ACTIVE);
-        on_foot.is_driving = false;
-        let mut r = usb_both_off();
-        assert!(!apply_dualsense_policy(&mut r, DualSenseTransport::Usb, on_foot));
+    fn held_off_passes_in_other_modes() {
         // "Off (All R2 Driving Effects Off)" keeps R2 off; "On (Native)" changes nothing.
-        let mut all_off = race_policy(ACTIVE);
+        let mut all_off = race_policy(ON_HELD);
         all_off.r2_speed_limiter_driving = R2SpeedLimiterMode::AllDrivingOff;
         let mut r = usb_both_off();
         apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, all_off);
         assert_eq!(r[11], TRIGGER_MODE_OFF);
         assert_eq!(r[22], TRIGGER_MODE_OFF);
-        let mut native = race_policy(ACTIVE);
+        let mut native = race_policy(ON_HELD);
         native.r2_speed_limiter_driving = R2SpeedLimiterMode::NativeOn;
         let mut r = usb_both_off();
         assert!(!apply_dualsense_policy(&mut r, DualSenseTransport::Usb, native));
+        // On foot: untouched.
+        let mut on_foot = race_policy(ON_HELD);
+        on_foot.is_driving = false;
+        let mut r = usb_both_off();
+        assert!(!apply_dualsense_policy(&mut r, DualSenseTransport::Usb, on_foot));
         // L2 brake resistance switched off still means L2 off.
-        let mut no_l2 = race_policy(ACTIVE);
+        let mut no_l2 = race_policy(ON_HELD);
         no_l2.l2_brake_resistance = false;
         let mut r = usb_both_off();
         apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, no_l2);
@@ -3055,9 +3008,22 @@ mod tests {
     fn reports_that_dont_set_a_trigger_leave_it_alone() {
         let mut r = usb_both_off();
         r[1] &= !(FLAG0_RIGHT_TRIGGER_ENABLE | FLAG0_LEFT_TRIGGER_ENABLE);
-        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ACTIVE));
+        let out = apply_dualsense_policy_detailed(&mut r, DualSenseTransport::Usb, race_policy(ON_HELD));
         assert!(!out.modified && !out.feel_restored);
         assert_eq!(r[11], TRIGGER_MODE_OFF);
+        assert_eq!((out.r2_game_off, out.l2_game_off), (None, None));
+    }
+
+    #[test]
+    fn off_held_clock() {
+        assert!(!off_held(0, 10_000));
+        assert!(!off_held(5_000, 5_000));
+        assert!(!off_held(5_000, 5_000 + KEEP_FEEL_AFTER_OFF_MS - 1));
+        assert!(off_held(5_000, 5_000 + KEEP_FEEL_AFTER_OFF_MS));
+        // Since stamped just after now (clock read races): not held.
+        assert!(!off_held(5_001, 5_000));
+        // Game timer wrap.
+        assert!(off_held(u32::MAX - 100, KEEP_FEEL_AFTER_OFF_MS));
     }
 
     #[test]
@@ -3087,14 +3053,4 @@ mod tests {
         assert!(t.step(0xB000, frozen + 165).new_drive);
     }
 
-    #[test]
-    fn effect_slot_round_trips_all_eleven_bytes() {
-        let slot = EffectSlot::new();
-        assert_eq!(slot.load(), [0; TRIGGER_EFFECT_LEN]);
-        let e = [0x21, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-        slot.store(e);
-        assert_eq!(slot.load(), e);
-        slot.store([0; TRIGGER_EFFECT_LEN]);
-        assert_eq!(slot.load(), [0; TRIGGER_EFFECT_LEN]);
-    }
 }
